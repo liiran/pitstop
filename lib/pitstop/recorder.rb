@@ -271,7 +271,8 @@ module Pitstop
         return unless full.start_with?(PREFIX) || (WINDOWS && full.size > PREFIX.size && full[0, PREFIX.size].casecmp?(PREFIX))
 
         relative = full[PREFIX.size..]
-        relative unless relative.empty? || relative.match?(NOT_PROJECT_DATA) || relative.match?(NOT_A_FILE)
+        # ".pitstop" itself is asked about by the recorder, as it makes the folder it writes to.
+        relative unless relative.empty? || relative == ".pitstop" || relative.match?(NOT_PROJECT_DATA) || relative.match?(NOT_A_FILE)
       end
 
       # Where a read or a listing belongs. In a test (or between two): to the next record written,
@@ -452,6 +453,8 @@ module Pitstop
       def context_started(file)
         return if child?
 
+        boot!
+        run_set_up
         if @per_file
           start_group(file)
         else
@@ -462,7 +465,9 @@ module Pitstop
         end
       end
 
-      def test_started(id, file)
+      # `group` is what the framework runs set-up and clean-up once for (an RSpec example group),
+      # when it has such a thing.
+      def test_started(id, file, group = nil)
         return if child?
 
         boot!
@@ -471,6 +476,7 @@ module Pitstop
         # test isn't one the framework schedules, so its lines are the outer test's.
         return @nested += 1 if @test
 
+        run_set_up
         if @per_file
           start_group(file)
         elsif @context_file
@@ -478,7 +484,14 @@ module Pitstop
           opened = seen
           write(kind: "between", file: @context_file, cov: shared, **opened) unless shared.empty? && opened.empty?
           @context_file = nil
+        elsif group && !group.equal?(@last_group)
+          # Another group of the same file. What ran since the last test is the before(:context)
+          # hooks of the groups this test is the first of, and the after(:context) hooks of the
+          # groups that just ended. Every test of those groups depends on them, not only this
+          # one, which merely happens to run next: they go to every test of the file.
+          between(file)
         end
+        @last_group = group
         @test = { id:, thread: Thread.current }
         ENV[TEST_ENV] = id
       end
@@ -529,8 +542,32 @@ module Pitstop
         write(kind: "group", file: group[:file], tests: group[:tests], cov: take, **seen)
       end
 
+      # Once in each process, as its first test (or first group of tests) is about to start:
+      # what ran since the app finished loading is set-up for the whole run. RSpec's
+      # before(:suite) hooks, what Rails runs in each parallel worker as it starts
+      # (parallelize_setup). Every test of the process depends on it, so it counts as starting
+      # the app, not as part of the test that happens to come first.
+      def run_set_up
+        return if @set_up_noted == Process.pid
+
+        @set_up_noted = Process.pid
+        cov = take
+        opened = seen
+        write(kind: "worker_boot", cov:, **opened) unless cov.empty? && opened.empty?
+      end
+
+      # The lines that ran, and the files that were read, since the last read and outside any
+      # test: they belong to every test of this test file.
+      def between(file)
+        shared = take
+        opened = seen
+        write(kind: "between", file:, cov: shared, **opened) unless shared.empty? && opened.empty?
+      end
+
       def finished(framework:, ran:, unrecorded: nil)
         flush_group
+        # The last spec file's after(:context) hooks ran after its last test.
+        between(@last_file) if framework == "rspec" && !@per_file && @last_file && !child?
         write({ kind: "summary", framework:, ran:, unrecorded: }.compact) unless child?
       end
 
@@ -624,7 +661,7 @@ module Pitstop
           config.around(:each) do |example|
             file = Pitstop::Record.relative(Pitstop::Watch.rspec_file(example.metadata))
             started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            Pitstop::Record.test_started(example.id, file)
+            Pitstop::Record.test_started(example.id, file, example.example_group)
             raised = nil
             begin
               example.run

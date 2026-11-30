@@ -822,6 +822,94 @@ class CLITest < Minitest::Test
     end
   end
 
+  # Code that runs once for many tests, outside any of them: a nested group's before(:all), a
+  # before(:suite) hook, an after(:all). Every test it was run for depends on it, not just the
+  # one that happened to run next.
+  def test_rspec_code_that_runs_once_for_many_tests_reaches_all_of_them
+    skip "rspec not installed" unless Fixture.rspec?
+    files = {
+      ".pitstop.yml" => "command: ruby bin/rspec\n", ".rspec" => "--order defined --require ./spec/setup\n",
+      "bin/rspec" => Fixture::RSPEC_BIN,
+      "lib/stock.rb" => <<~RUBY,
+        class Stock
+          def self.open
+            @open = true
+          end
+
+          def self.open?
+            @open
+          end
+
+          def self.seed
+            @items = [1, 2]
+          end
+
+          def self.restock
+            @extra = 5
+          end
+
+          def self.extra
+            @extra
+          end
+
+          def self.count
+            @items.size
+          end
+
+          def self.tidy
+            @items = nil
+          end
+        end
+      RUBY
+      "spec/setup.rb" => <<~RUBY,
+        require_relative "../lib/stock"
+        RSpec.configure { |config| config.before(:suite) { Stock.open } }
+      RUBY
+      "spec/a_door_spec.rb" => <<~RUBY,
+        RSpec.describe "the door" do
+          it("is open") { expect(Stock.open?).to be true }
+        end
+      RUBY
+      "spec/b_shelf_spec.rb" => <<~RUBY
+        RSpec.describe Stock do
+          before(:all) { Stock.seed }
+          after(:all) { Stock.tidy }
+          it("counts") { expect(Stock.count).to eq 2 }
+          context "restocked" do
+            before(:all) { Stock.restock }
+            it("still counts") { expect(Stock.count).to eq 2 }
+            it("has more") { expect(Stock.extra).to eq 5 }
+          end
+        end
+      RUBY
+    }
+    shelf = %w[./spec/b_shelf_spec.rb[1:1] ./spec/b_shelf_spec.rb[1:2:1] ./spec/b_shelf_spec.rb[1:2:2]]
+    Fixture.project(files) do |shop|
+      shop.commit("start")
+      code, out, err = shop.pitstop("record", env: { "PITSTOP_GRANULARITY" => "test" })
+      assert_equal 0, code, out + err
+
+      # Only the nested group's before(:all) runs `restock`, once, before "still counts".
+      shop.edit("lib/stock.rb", "@extra = 5", "@extra = 6")
+      assert_equal shelf, picked(shop)
+      code, out, = shop.pitstop("run")
+      assert_equal 1, code, "the whole suite fails here, on \"has more\":\n#{out}"
+      assert_match "3 examples, 1 failure", out
+      shop.git("checkout", "-q", "lib/stock.rb")
+
+      # Only the before(:suite) hook runs `open`, before any group starts.
+      assert_equal :all, try(shop) { shop.edit("lib/stock.rb", "@open = true", "@open = false") }
+
+      # Only the after(:all) runs `tidy`, after the last test of the last file.
+      assert_equal shelf, try(shop) { shop.edit("lib/stock.rb", "@items = nil", "@items = []") }
+
+      # Recorded per test file, the before(:suite) hook isn't part of the first file either.
+      code, out, err = shop.pitstop("record", env: { "PITSTOP_GRANULARITY" => "file" })
+      assert_equal 0, code, out + err
+      assert_equal :all, try(shop) { shop.edit("lib/stock.rb", "@open = true", "@open = false") }
+    end
+  end
+
   # Examples that fail without returning normally (an aggregated failure, or an error in their
   # group's before(:all)) still ran: the check counts them, and the run reports the failure.
   def test_rspec_failures_that_skip_the_around_hooks_still_count_as_run

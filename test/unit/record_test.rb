@@ -242,14 +242,17 @@ class RecordTest < Minitest::Test
     tests = (1..30).map { |i| "  test(\"total #{i}\") { assert_equal 0, Cart.new([]).total }\n" }.join
     files = {
       "lib/cart.rb" => CART,
+      "lib/depot.rb" => "module Depot\n  def self.open(worker)\n    @open = worker\n  end\nend\n",
       "test/helper.rb" => <<~RUBY,
         gem "minitest", "~> 5.0" # ActiveSupport 8.1 doesn't load under Minitest 6 yet
         require "active_support"
         require "active_support/test_case"
         require "active_support/testing/autorun"
         require_relative "../lib/cart"
+        require_relative "../lib/depot"
         class ActiveSupport::TestCase
           parallelize(workers: 2, threshold: 0)
+          parallelize_setup { |worker| Depot.open(worker) }
         end
       RUBY
       "test/total_test.rb" => "require_relative 'helper'\nclass TotalTest < ActiveSupport::TestCase\n#{tests}end\n",
@@ -263,14 +266,18 @@ class RecordTest < Minitest::Test
     }
     Fixture.project(files) do |p|
       records = record(p.dir, ["test/all.rb"])
-      workers = records.select { _1["kind"] == "worker_boot" }.map { _1["pid"] }
-      assert_equal 2, workers.uniq.size, @output
+      # Each worker writes one when it is forked, and another for what it ran before its first test.
+      workers = records.select { _1["kind"] == "worker_boot" }.map { _1["pid"] }.uniq
+      assert_equal 2, workers.size, @output
       assert_equal workers.sort, records.select { _1["kind"] == "test" }.map { _1["pid"] }.uniq.sort, "tests ran in the workers"
       assert_equal 31, records.find { _1["kind"] == "summary" }["ran"], "the main process counts every worker's results"
       assert_empty map.warnings
       assert_equal ["FullTest#test_full"], map.tests_touching("lib/cart.rb", 11..11).map { map.tests[_1].id }
       assert_equal 30, map.tests_touching("lib/cart.rb", 7..7).size
       refute map.ran_during_boot?("lib/cart.rb", 7..7), "workers start before any test, so no test's lines count as boot"
+      # What a worker runs as it starts is set-up for every test it will run, not part of its first test.
+      assert map.ran_during_boot?("lib/depot.rb", 3..3)
+      assert_empty map.tests_touching("lib/depot.rb", 3..3)
     end
   end
 
