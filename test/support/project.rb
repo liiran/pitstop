@@ -36,8 +36,11 @@ module Fixture
   # these tests (when Pitstop records itself), cleared so fixtures start clean.
   # MT_NO_PLUGINS: with two Minitests installed side by side and no Bundler, Minitest's plugin
   # search would load the other version's files.
+  # The BUNDLE ones are what `bundle exec` sets: left in, a fixture's own `rake test` would be
+  # held to this project's Gemfile, which has no RSpec and one Minitest.
   CLEAN_ENV = %w[RUBYOPT RUBYLIB PITSTOP PITSTOP_TEST PITSTOP_OUT PITSTOP_ROOT PITSTOP_GRANULARITY PITSTOP_SELECTION
-                 PITSTOP_KEEP_RUNS TEST].to_h { [_1, nil] }.merge(GEM_ENV, "MT_NO_PLUGINS" => "1").freeze
+                 PITSTOP_KEEP_RUNS PITSTOP_COVER_LIBRARIES TEST BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION]
+              .to_h { [_1, nil] }.merge(GEM_ENV, "MT_NO_PLUGINS" => "1").freeze
 
   # A binstub, as `bundle binstubs rspec-core` makes, so fixtures can run RSpec without Bundler.
   RSPEC_BIN = %(load Gem.bin_path("rspec-core", "rspec")\n)
