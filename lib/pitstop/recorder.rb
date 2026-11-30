@@ -44,6 +44,11 @@ module Pitstop
     GRANULARITY = ENV.fetch("PITSTOP_GRANULARITY", "auto")
     AUTO_CHECK_EVERY = 100 # tests
 
+    # Coverage is kept off for files the map doesn't follow (see Record.left_out?).
+    # PITSTOP_COVER_LIBRARIES=1 counts their lines as well, as Ruby does by default: for
+    # comparing the two while working on Pitstop.
+    LIBRARIES_OUT = ENV["PITSTOP_COVER_LIBRARIES"] != "1"
+
     # Set while a test runs, so a Ruby process the test starts (which inherits RUBYOPT) knows its
     # lines belong to that test.
     TEST_ENV = "PITSTOP_TEST"
@@ -381,6 +386,46 @@ module Pitstop
         !file.nil? && in_project?(file) && !file[PREFIX.size..].match?(Watch::UNFOLLOWED)
       rescue NameError, ArgumentError
         false
+      end
+
+      # --- library code stays out of coverage ----------------------------------------------------
+      #
+      # The map only keeps lines of the project's own code. Yet Ruby counts lines in every file it
+      # loads, gems included, and hands all of them over at every read: on a Rails app that is
+      # most of the work of recording. So a file the map would drop anyway is compiled with
+      # coverage off, and Ruby neither counts its lines nor lists it.
+
+      # A file whose lines `take` would throw away: one outside the project, in a folder of gems
+      # or tooling inside it, or a test file.
+      def left_out?(path)
+        !in_project?(path) || path[PREFIX.size..].match?(SKIP)
+      end
+
+      # The compiled code of a file that is about to be loaded, with coverage off, or nil to let
+      # Ruby compile it as usual. Nil too if anything goes wrong: a file that doesn't parse gets
+      # its error from Ruby's own loading, exactly as it would without the recorder.
+      def without_coverage(path)
+        return unless LIBRARIES_OUT && String === path && left_out?(path)
+
+        RubyVM::InstructionSequence.compile_file(path, coverage_enabled: false)
+      rescue StandardError, ScriptError
+        nil
+      end
+
+      # Ruby asks `RubyVM::InstructionSequence.load_iseq`, when it is defined, for the compiled
+      # code of each file before loading it. Bootsnap defines one too, later, in front of this
+      # one, and doesn't pass the question on. So whenever something is put in front there, a
+      # copy of this one is put in front of that.
+      def keep_libraries_out
+        return unless LIBRARIES_OUT
+
+        loader = RubyVM::InstructionSequence.singleton_class
+        loader.prepend(LoadWithoutCoverage)
+        loader.define_singleton_method(:prepend) do |*modules|
+          result = super(*modules)
+          super(LoadWithoutCoverage.dup)
+          result
+        end
       end
 
       # Project files Ruby loaded that coverage isn't tracking: they loaded before coverage started
@@ -770,6 +815,14 @@ module Pitstop
       end
     end
 
+    # See Record.keep_libraries_out. Whatever another `load_iseq` answers is passed on untouched:
+    # only a file that would be compiled from scratch anyway is compiled here.
+    module LoadWithoutCoverage
+      def load_iseq(path)
+        (defined?(super) ? super : nil) || Pitstop::Record.without_coverage(path)
+      end
+    end
+
     module ForkWatch
       def _fork
         Pitstop::Record.before_fork
@@ -861,6 +914,7 @@ end
 
 Coverage.setup(lines: true, eval: true)
 Coverage.resume
+Pitstop::Record.keep_libraries_out
 Process.singleton_class.prepend(Pitstop::Record::ForkWatch) if Process.respond_to?(:_fork)
 Pitstop::Record.watch_listing
 Pitstop::Record.watch_files

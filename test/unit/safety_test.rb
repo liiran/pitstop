@@ -626,6 +626,115 @@ class SafetyTest < Minitest::Test
     end
   end
 
+  # --- what Ruby is asked to count while recording ----------------------------------------------
+
+  # A library outside the project, and a test that writes down every file Ruby is counting lines
+  # in and what another loader (if the test helper sets one up) was asked about.
+  def with_a_library(helper_extra = "")
+    Dir.mktmpdir("pitstop-library") do |library|
+      library = File.realpath(library)
+      File.write(File.join(library, "tally.rb"), "module Tally\n  def self.add(n)\n    n + 1\n  end\nend\n")
+      helper = <<~HELPER
+        require "minitest/autorun"
+        $LOAD_PATH.unshift File.expand_path("../lib", __dir__)
+        $LOAD_PATH.unshift #{library.inspect}
+        #{helper_extra}
+      HELPER
+      test = <<~'TEST'
+        require_relative "test_helper"
+        require "cart"
+        require "tally"
+        class CountedTest < Minitest::Test
+          def test_what_ruby_counts
+            assert_equal 2, Tally.add(Cart.new([1]).total)
+            counted = defined?(Coverage) && Coverage.running? ? Coverage.peek_result.keys : []
+            asked = defined?(OtherLoader) ? OtherLoader.asked : []
+            File.binwrite("counted.txt", (counted + ["--"] + asked).join("\n"))
+          end
+        end
+      TEST
+      files = Shop::FILES.merge("test/test_helper.rb" => helper, "test/counted_test.rb" => test, ".gitignore" => "counted.txt\n")
+      Fixture.project(files) do |shop|
+        shop.commit("start")
+        yield shop, library
+      end
+    end
+  end
+
+  def counted_and_asked(shop)
+    shop.read("counted.txt").split("\n--", 2).map { _1.to_s.split("\n").reject(&:empty?) }
+  end
+
+  # Ruby counts lines in every file it loads, and hands all of them over at each read. The map
+  # only keeps the project's own code, so the rest isn't counted at all: recording a Rails app
+  # is mostly running Rails.
+  def test_recording_counts_lines_only_in_the_projects_own_code
+    with_a_library do |shop, library|
+      code, out, err = shop.pitstop("record")
+      assert_equal 0, code, out + err
+      counted, = counted_and_asked(shop)
+      assert_includes counted, File.join(shop.dir, "lib/cart.rb")
+      refute_includes counted, File.join(library, "tally.rb"), "a library's lines aren't counted"
+      refute(counted.any? { _1.end_with?("_test.rb") }, "test files' lines aren't counted: a changed test file runs whole")
+      refute(counted.any? { _1.end_with?("/minitest/test.rb") }, "nor are the test framework's")
+
+      # Which tests ran which lines, by test name (tests are numbered in the order they ran).
+      links = lambda do |map|
+        map["files"].transform_values { |sets| sets.map { |lines, tests| [lines, tests.map { map["tests"][_1].first }.sort] }.sort_by(&:inspect) }
+      end
+      map = shop.map
+      assert(links.(map).fetch("lib/cart.rb").any? { |_, tests| tests.include?("CountedTest#test_what_ruby_counts") },
+             "the map still links the test to the cart")
+
+      # Counting everything, as Ruby does by default, gives the same map.
+      code, out, err = shop.pitstop("record", env: { "PITSTOP_COVER_LIBRARIES" => "1" })
+      assert_equal 0, code, out + err
+      counted, = counted_and_asked(shop)
+      assert_includes counted, File.join(library, "tally.rb")
+      assert_equal links.(map), links.(shop.map)
+      assert_equal map["boot"], shop.map["boot"]
+    end
+  end
+
+  # Bootsnap answers Ruby's "have you got this file compiled?" itself, is set up after the
+  # recorder, and doesn't pass the question on. The recorder has to stay in front of it, ask it
+  # first, and use what it answers.
+  def test_another_loader_set_up_later_is_still_asked_first_and_libraries_stay_uncounted
+    other = <<~'HELPER'
+      module OtherLoader
+        def self.asked = (@asked ||= [])
+
+        def load_iseq(path)
+          OtherLoader.asked << path
+          # Its own compiled version of one file, nothing for the rest (and no `super`).
+          return unless path.end_with?("tally.rb")
+
+          RubyVM::InstructionSequence.compile("module Tally\n  def self.add(n)\n    n + 1\n  end\n  FROM = :other_loader\nend\n", path, path)
+        end
+      end
+      RubyVM::InstructionSequence.singleton_class.prepend(OtherLoader)
+      require "ostruct"
+    HELPER
+    with_a_library(other) do |shop, library|
+      shop.write("test/from_test.rb", <<~TEST)
+        require_relative "test_helper"
+        require "tally"
+        class FromTest < Minitest::Test
+          def test_the_other_loaders_answer_was_used = assert_equal(:other_loader, Tally::FROM)
+        end
+      TEST
+      shop.commit("a test of where the library came from")
+      code, out, err = shop.pitstop("record")
+      assert_equal 0, code, out + err
+      assert_match(/ 0 failures, 0 errors/, out)
+      counted, asked = counted_and_asked(shop)
+      assert_includes asked, File.join(library, "tally.rb"), "the other loader was asked"
+      assert_includes asked, File.join(shop.dir, "lib/cart.rb")
+      assert_includes counted, File.join(shop.dir, "lib/cart.rb")
+      refute(counted.any? { _1.end_with?("/ostruct.rb") }, "a library loaded after the other loader was set up isn't counted either")
+    end
+  end
+
   # `delegate` gives its objects a copy of Kernel with the private methods taken out, and other
   # libraries make blank objects the same way. The methods put in front of Kernel's listings
   # mustn't depend on a private method that such a copy no longer has.
