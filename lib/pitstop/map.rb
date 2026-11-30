@@ -26,7 +26,7 @@ module Pitstop
   #               "file_lists": {...}},                      loaded
   #    "order":  [[0, 2, 1], [3]]             each test process's tests, in the order they ran
   class Map
-    VERSION = 3
+    VERSION = 4
     Test = Struct.new(:index, :id, :file, :line, :status, :ms) do
       def failed? = status != "pass"
     end
@@ -221,7 +221,7 @@ module Pitstop
       return "its method names" unless methods.nil? || (methods.is_a?(Array) && methods.all?(String))
 
       modules = data["modules"]
-      unless modules.nil? || (modules.is_a?(Hash) && modules.all? { |name, marks| name.is_a?(String) && marks.is_a?(String) && marks.match?(/\A[iIcC]*\z/) })
+      unless modules.nil? || (modules.is_a?(Hash) && modules.all? { |name, marks| name.is_a?(String) && marks.is_a?(String) && marks.match?(/\A[aAiIcC]*\z/) })
         return "its classes"
       end
 
@@ -342,7 +342,8 @@ module Pitstop
 
     # What the recorder noted about one of the project's classes or modules, by name: whose of
     # its methods some code listed ("i" public ones, "I" private ones, "c" and "C" the same for
-    # the class's own methods). nil if it wasn't a class or module of the project then.
+    # the class's own methods), and whether it is told of methods added to it ("a", and "A" for
+    # the class's own). nil if it wasn't a class or module of the project then.
     def module_marks(name) = @modules&.[](name)
 
     # Written beside the map and then moved into place, so a reader never sees half a map, and

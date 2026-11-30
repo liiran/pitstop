@@ -79,6 +79,66 @@ class CLITest < Minitest::Test
     end
   end
 
+  # A class can ask Ruby to tell it of every method added to it (`method_added`): a command-line
+  # library makes each method of a class a command that way. Then a new method changes what
+  # existing code sees (the list of commands) though that code neither names it nor lists the
+  # class's methods, and the test of that code needn't have run a line of the class's file.
+  def test_a_method_added_to_a_class_that_is_told_of_new_methods_runs_everything
+    files = Shop::FILES.merge(
+      "lib/commands/base.rb" => <<~RUBY,
+        module Commands
+          class Base
+            def self.commands
+              @commands ||= []
+            end
+
+            def self.method_added(name)
+              commands << name
+              super
+            end
+          end
+        end
+      RUBY
+      "lib/commands/doors.rb" => <<~RUBY,
+        require_relative "base"
+        module Commands
+          class Doors < Base
+            def unlock
+              "unlocked"
+            end
+          end
+        end
+      RUBY
+      "test/commands_test.rb" => <<~RUBY
+        require_relative "test_helper"
+        require "commands/doors"
+        class CommandsTest < Minitest::Test
+          def test_every_command_is_listed
+            assert_equal [:unlock], Commands::Doors.commands
+          end
+        end
+      RUBY
+    )
+    Fixture.project(files) do |shop|
+      shop.commit("start")
+      code, out, err = shop.pitstop("record")
+      assert_equal 0, code, out + err
+
+      shop.edit("lib/commands/doors.rb", "    def unlock", "    def bolt_shut\n      \"bolted\"\n    end\n\n    def unlock")
+      assert_equal :all, picked(shop)
+      code, out, = shop.pitstop("list")
+      assert_equal 0, code
+      assert_match "Commands::Doors is told of every method added to it", out
+      code, out, = shop.pitstop("run")
+      assert_equal 1, code, "the whole suite fails here: the list of commands has one more\n#{out}"
+
+      # The same method in a class nobody tells is still narrowed.
+      shop.git("checkout", "-q", "lib/commands/doors.rb")
+      now = try(shop) { shop.edit("lib/cart.rb", "  def label", "  def bolt_shut\n    \"bolted\"\n  end\n\n  def label") }
+      assert_equal %w[CartTest#test_full CartTest#test_label CartTest#test_total], now
+    end
+  end
+
   # The case the rule above exists for. A constant lives in a file of its own, and a method in
   # another file reads it. The test runs that method and never a line of the constant's file,
   # which loaded before the tests began. Changing the constant breaks the test.

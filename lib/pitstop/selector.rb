@@ -223,6 +223,10 @@ module Pitstop
       return "it may replace a method, and #{unit.owner} wasn't a class the recording knew" if marks.nil?
       return "a method of that name already existed, which it may replace" if @map.method?(unit.method)
 
+      if marks.include?(unit.class_side ? "A" : "a")
+        return "#{unit.owner} is told of every method added to it (it has its own `method_added`), and may act on this one"
+      end
+
       listing = unit.class_side ? "c" : "i"
       if marks.include?(unit.hidden ? listing.upcase : listing)
         return "code lists the methods of #{unit.owner} and can find it without naming it"

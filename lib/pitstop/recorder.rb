@@ -72,6 +72,7 @@ module Pitstop
     ANCESTORS = Module.instance_method(:ancestors)
     SINGLETON_CLASS = Kernel.instance_method(:singleton_class)
     CLASS_OF = Kernel.instance_method(:class)
+    METHOD = Kernel.instance_method(:method)
 
     @auto = { tests: 0, take_ms: 0.0, test_ms: 0.0 }
     @lock = Mutex.new
@@ -333,7 +334,9 @@ module Pitstop
       #   methods  the name of every method any class or module has (the app's, its gems', Ruby's)
       #   modules  the project's own classes and modules, each with whose-methods-were-listed
       #            marks: i its public methods, I its private ones, c and C the same for the
-      #            methods of the class itself (`def self.x`)
+      #            methods of the class itself (`def self.x`); a if the class is told of
+      #            every method added to it (its own `method_added`), A the same for the
+      #            methods of the class itself (`singleton_method_added`)
       def names!
         return if @names_written == Process.pid
 
@@ -345,7 +348,7 @@ module Pitstop
           LISTING[:private_instance_methods].bind_call(mod, false).each { methods[_1] = true }
           LISTING_OBJECT[:singleton_methods].bind_call(mod, false).each { methods[_1] = true }
           name = Watch::MODULE_NAME.bind_call(mod)
-          modules[name] = +"" if name && project_module?(name)
+          modules[name] = told_of_new_methods(mod) if name && project_module?(name)
         end
         mark = ->(mod, letter) { (marks = modules[Watch::MODULE_NAME.bind_call(mod)]) && !marks.include?(letter) && marks << letter }
         { instance: "i", private_instance: "I" }.each do |side, letter|
@@ -376,6 +379,24 @@ module Pitstop
         File.rename("#{path}.#{Process.pid}.tmp", path)
       rescue StandardError => e
         warn "pitstop: couldn't note the method names (#{e.class}: #{e.message.lines.first&.strip})"
+      end
+
+      # Ruby tells a class of every method defined on it: `method_added` for its instances'
+      # methods, `singleton_method_added` for its own. Both do nothing unless the class (or one
+      # it inherits from) has its own, as a command-line library does to make every method a
+      # command. Then a new method changes what existing code sees, without that code naming
+      # it or listing anything. "a" and "A" mark the two; unsure counts as yes.
+      def told_of_new_methods(mod)
+        marks = +""
+        { "a" => [:method_added, Module], "A" => [:singleton_method_added, BasicObject] }.each do |mark, (hook, default)|
+          own = begin
+            !METHOD.bind_call(mod, hook).owner.equal?(default)
+          rescue StandardError
+            true
+          end
+          marks << mark if own
+        end
+        marks
       end
 
       # Is this class or module defined in one of the project's own files?
