@@ -5,6 +5,7 @@
 #   fizzy.sh                  one change at a time (fizzy.txt): what Pitstop picks, and how long it takes
 #   fizzy.sh replay <N>       its last N commits, one by one (set OUT to the results file)
 #   fizzy.sh mutants <N>      N small planted bugs, one by one (set OUT to the results file)
+#   fizzy.sh added <commits>  a bug planted in each method those commits added (set OUT, and MAPS to the kept maps)
 #
 # Fizzy only runs on the Ruby version in its .ruby-version, so replaying commits from before its
 # last Ruby upgrade needs an image built with that version (docker/dev.Dockerfile, RUBY_VERSION).
@@ -25,4 +26,6 @@ case "${1:-check}" in
   mutants)
     sh -c "$SETUP"
     PLAIN_COMMAND="bin/rails test" ruby /pitstop/bench/e2e/mutants.rb /work/fizzy "${OUT:?set OUT to the results file}" "${2:-40}" ;;
+  added)
+    SETUP="$SETUP" PLAIN_COMMAND="bin/rails test" ruby /pitstop/bench/e2e/added.rb /work/fizzy "${OUT:?set OUT to the results file}" "${2:?the commits, separated by commas}" ;;
 esac

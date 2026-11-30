@@ -172,12 +172,15 @@ def recording_table
   table(["", "Tests", "Whole suite", "`pitstop record`", "Cost", "Map file"], rows) unless rows.empty?
 end
 
-# Planted bugs, inside methods and outside them. "Caught" means `pitstop run` failed and, where
-# the run checked each failing test (the "failing" count is there), that none was left out.
+# Planted bugs: inside methods, outside them, and inside methods that a replayed commit added
+# (added.rb). "Caught" means `pitstop run` failed and, where the run checked each failing test
+# (the "failing" count is there), that none was left out.
 def mutants_table
-  places = { "mutants" => "inside methods", "mutants-outside" => "outside methods" }
+  places = { "mutants" => "inside methods", "mutants-outside" => "outside methods", "mutants-added" => "inside methods a real commit added" }
   rows = NAMES.keys.product(places.keys).filter_map do |app, file|
-    list = lines("#{app}-#{file}.jsonl") or next
+    list = lines("#{app}-#{file}.jsonl")&.reject { _1["checked"] == false }
+    next if list.nil? || list.empty?
+
     catchable = list.reject { _1["caught_by"].start_with?("nothing") }
     tests = list.first.key?("failing") ? "#{count(catchable.sum { _1['left_out_count'] || _1['left_out'].size })} of #{count(catchable.sum { _1['failing'] })}" : "not counted"
     ["#{NAMES[app]}, #{places[file]}", list.size, list.size - catchable.size, catchable.size,
