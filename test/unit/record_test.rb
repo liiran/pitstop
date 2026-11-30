@@ -175,22 +175,35 @@ class RecordTest < Minitest::Test
     end
   end
 
-  # By default a process starts per test and switches to per file once reading coverage costs
-  # more than half the tests' own time: tiny tests switch, slower tests don't.
-  def test_auto_granularity_switches_only_when_reading_coverage_dominates
-    many = ->(body) { "require_relative 'helper'\nclass ManyTest < Minitest::Test\n  250.times { |i| define_method(\"test_\#{i}\") { #{body} } }\nend\n" }
-    minitest_project("test/many_test.rb" => many.("assert Cart.new([i]).total")) do |p|
-      records = record(p.dir, ["test/all.rb"])
-      switched = records.find { _1["kind"] == "switched" }
-      refute_nil switched, "250 tiny tests should switch to per file"
-      assert_equal 100, switched["after"]
-      assert records.any? { _1["kind"] == "group" && _1["file"] == "test/many_test.rb" }
-      ids = map.tests_touching("lib/cart.rb", 7..7).map { map.tests[_1].id }
-      assert_equal 250, ids.count { _1.start_with?("ManyTest#") }, "every tiny test is still linked to the line it ran"
-    end
-    minitest_project("test/many_test.rb" => many.("sleep 0.002; assert Cart.new([i]).total")) do |p|
-      records = record(p.dir, ["test/all.rb"])
-      assert_nil records.find { _1["kind"] == "switched" }, "tests slower than reading coverage stay per test"
+  # By default each test file is decided on its own. Its first few tests are read one by one,
+  # and if reading coverage cost more than half of their own time, the rest of the file is read
+  # together. A file of tiny tests is; a file of slower tests isn't, wherever in the run it
+  # comes: after hundreds of tiny tests, or before them. (Only where a read is slow enough to
+  # matter, which in a project this small it never is: hence the floor of 0 here.)
+  def test_each_test_file_decides_for_itself_how_often_coverage_is_read
+    tiny = "require_relative 'helper'\nclass TinyTest < Minitest::Test\n  250.times { |i| define_method(\"test_\#{i}\") { assert Cart.new([i]).total } }\nend\n"
+    slow = <<~'RUBY'
+      require_relative "helper"
+      class SlowTest < Minitest::Test
+        4.times { |i| define_method("test_total_#{i}") { sleep 0.02; assert Cart.new([i]).total } }
+
+        def test_full
+          sleep 0.02
+          assert Cart.new([1, 2, 3]).full?
+        end
+      end
+    RUBY
+    minitest_project("test/tiny_test.rb" => tiny, "test/slow_test.rb" => slow) do |p|
+      [1, 2, 3, 4].each do |seed|
+        records = record(p.dir, ["test/all.rb", "--seed", seed.to_s], env: { "PITSTOP_READ_FLOOR_MS" => "0" })
+        together = records.select { _1["kind"] == "group" }.map { _1["file"] }
+        assert_includes together, "test/tiny_test.rb", "seed #{seed}: tiny tests are read together"
+        refute_includes together, "test/slow_test.rb", "seed #{seed}: slower tests are read one by one"
+        ids = map.tests_touching("lib/cart.rb", 7..7).map { map.tests[_1].id }
+        assert_equal 250, ids.count { _1.start_with?("TinyTest#") }, "every tiny test is still linked to the line it ran"
+        full = map.tests_touching("lib/cart.rb", 11..11).map { map.tests[_1].id }.grep(/\ASlowTest#/)
+        assert_equal ["SlowTest#test_full"], full, "seed #{seed}: each slow test has its own lines"
+      end
     end
   end
 

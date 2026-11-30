@@ -38,11 +38,19 @@ module Pitstop
     OWN_FILES = "#{File.expand_path('..', __dir__)}/".freeze
 
     # "test" reads coverage after every test. "file" reads it once per test file and gives every
-    # test in the file the same lines: far cheaper for suites of tiny tests (RuboCop's take ~2 ms
-    # each), and selection then runs whole test files. "auto" (the default) starts per test and
-    # switches a process to per file once reading coverage costs more than half the tests' own time.
+    # test in the file the same lines: far cheaper for tiny tests (RuboCop's take ~2 ms each),
+    # and a changed line then picks every test of the test files that ran it. "auto" (the
+    # default) decides for each test file: its first few tests are read one by one, and if
+    # reading cost more than half of their own time, the rest of the file is read together.
+    # Each file on its own, because one suite holds both kinds, in an order that can be random:
+    # RuboCop's 36,000 tiny tests of single cops, and a few hundred slow ones that run them all.
     GRANULARITY = ENV.fetch("PITSTOP_GRANULARITY", "auto")
-    AUTO_CHECK_EVERY = 100 # tests
+    AUTO_SAMPLE = 3 # tests
+    # ...and only where a read is slow enough to matter. In a small project a read takes a few
+    # hundredths of a millisecond: more than a tiny test, perhaps, yet nothing over a whole run,
+    # and reading together would only make the map coarser. (PITSTOP_READ_FLOOR_MS changes the
+    # floor, for Pitstop's own tests.)
+    AUTO_FLOOR_MS = Float(ENV.fetch("PITSTOP_READ_FLOOR_MS", "0.5"))
 
     # Coverage is kept off for files the map doesn't follow (see Record.left_out?).
     # PITSTOP_COVER_LIBRARIES=1 counts their lines as well, as Ruby does by default: for
@@ -74,7 +82,8 @@ module Pitstop
     CLASS_OF = Kernel.instance_method(:class)
     METHOD = Kernel.instance_method(:method)
 
-    @auto = { tests: 0, take_ms: 0.0, test_ms: 0.0 }
+    @file = :none
+    @sample = { tests: 0, take_ms: 0.0, test_ms: 0.0 }
     @lock = Mutex.new
     @recorded = {}
     @listed = { instance: {}.compare_by_identity, private_instance: {}.compare_by_identity,
@@ -521,6 +530,7 @@ module Pitstop
 
         boot!
         run_set_up
+        enter(file)
         if @per_file
           start_group(file)
         else
@@ -543,6 +553,7 @@ module Pitstop
         return @nested += 1 if @test
 
         run_set_up
+        enter(file)
         if @per_file
           start_group(file)
         elsif @context_file
@@ -579,19 +590,32 @@ module Pitstop
         cov = take
         take_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round(3)
         write(kind: "test", framework:, id:, file:, line:, status:, ms:, take_ms:, cov:, **seen)
-        auto_switch(take_ms, ms)
+        sample(take_ms, ms)
       end
 
-      def auto_switch(take_ms, ms)
-        return unless GRANULARITY == "auto"
+      # A test of another test file than the last one is starting (or its set-up is). What the
+      # file before ran together is written now, before anything of this file runs, and this
+      # file starts over: read test by test, until its first tests say otherwise.
+      def enter(file)
+        return if file == @file
 
-        @auto[:tests] += 1
-        @auto[:take_ms] += take_ms
-        @auto[:test_ms] += ms.to_f
-        return unless (@auto[:tests] % AUTO_CHECK_EVERY).zero? && @auto[:take_ms] > @auto[:test_ms] / 2
+        flush_group
+        @file = file
+        @sample = { tests: 0, take_ms: 0.0, test_ms: 0.0 }
+        @per_file = GRANULARITY == "file"
+      end
 
-        @per_file = true
-        write(kind: "switched", after: @auto[:tests], take_ms: @auto[:take_ms].round, test_ms: @auto[:test_ms].round)
+      # After a file's first few tests: if reading coverage cost more than half of their own
+      # time, and enough to matter, the rest of the file is read together.
+      def sample(take_ms, ms)
+        return unless GRANULARITY == "auto" && @sample[:tests] < AUTO_SAMPLE
+
+        @sample[:tests] += 1
+        @sample[:take_ms] += take_ms
+        @sample[:test_ms] += ms.to_f
+        return unless @sample[:tests] == AUTO_SAMPLE
+
+        @per_file = @sample[:take_ms] > @sample[:test_ms] / 2 && @sample[:take_ms] >= AUTO_FLOOR_MS * AUTO_SAMPLE
       end
 
       def start_group(file)
