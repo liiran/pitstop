@@ -89,15 +89,15 @@ def replay_summary(app)
   some = by.fetch("some", [])
   table(["", NAMES.fetch(app)], [
     ["Commits replayed", "#{rows.size} (#{rows.first['date']} to #{rows.last['date']})"],
-    ["Changed nothing a test can be affected by: ran no tests, or only the few that always run", part.("nothing")],
-    ["Ran some of the tests", part.("some") + (some.empty? ? "" : ", half of them under #{percent(median(some.map { _1['tests_run'].to_f / _1['tests'] }), 1)} of the tests")],
-    ["Ran everything (a library update, a settings file, a file the map can't follow)", part.("all")],
-    ["Whole suite, every commit", minutes(before)],
-    ["`pitstop run`, every commit", "#{minutes(after)} (#{percent(before - after, before)} less)"],
-    ["Average of each commit's time, as a share of the whole suite", percent(mean(rows.map { _1["run_s"] / _1["plain_s"] }), 1)],
-    ["Recording, next to a plain run", format("%.2f×", recording_cost(app) || median(rows.map { _1["record_s"] / _1["plain_s"] }))],
-    ["Tests that started failing at a commit", rows.sum { _1["new_failures"].size }.to_s],
-    ["... of those, not picked", rows.sum { _1["missed"].size }.to_s]
+    ["Commits that changed nothing a test can be affected by: Pitstop ran no tests, or only the few that always run", part.("nothing")],
+    ["Commits where Pitstop ran some of the tests", part.("some") + (some.empty? ? "" : ", half of them under #{percent(median(some.map { _1['tests_run'].to_f / _1['tests'] }), 1)} of the tests")],
+    ["Commits where Pitstop ran everything (the reasons are listed below)", part.("all")],
+    ["The whole suite at every commit, added up", minutes(before)],
+    ["`pitstop run` at every commit, added up", "#{minutes(after)} (#{percent(before - after, before)} less)"],
+    ["`pitstop run`'s time as a share of the whole suite's, averaged over the commits", percent(mean(rows.map { _1["run_s"] / _1["plain_s"] }), 1)],
+    ["`pitstop record`, as a multiple of a plain run", format("%.2f×", recording_cost(app) || median(rows.map { _1["record_s"] / _1["plain_s"] }))],
+    ["Tests that started failing at one of these commits", rows.sum { _1["new_failures"].size }.to_s],
+    ["... of those, not picked by Pitstop", rows.sum { _1["missed"].size }.to_s]
   ])
 end
 
@@ -172,6 +172,14 @@ def recording_table
   table(["", "Tests", "Whole suite", "`pitstop record`", "Cost", "Map file"], rows) unless rows.empty?
 end
 
+# The tests a list of changes broke, added up. A project's tests that fail whatever runs (RuboCop
+# has five in the benchmark's container) are in every run's list of failures, so they are taken
+# off once per change: the change didn't break them.
+def broken_tests(app, list)
+  always = changes(app)&.fetch("already_failing", 0).to_i
+  list.sum { [_1["failing"].to_i - always, 0].max }
+end
+
 # Planted bugs: inside methods, outside them, and inside methods that a replayed commit added
 # (added.rb). "Caught" means `pitstop run` failed and, where the run checked each failing test
 # (the "failing" count is there), that none was left out.
@@ -182,12 +190,12 @@ def mutants_table
     next if list.nil? || list.empty?
 
     catchable = list.reject { _1["caught_by"].start_with?("nothing") }
-    tests = list.first.key?("failing") ? "#{count(catchable.sum { _1['left_out_count'] || _1['left_out'].size })} of #{count(catchable.sum { _1['failing'] })}" : "not counted"
+    tests = list.first.key?("failing") ? "#{count(catchable.sum { _1['left_out_count'] || _1['left_out'].size })} of #{count(broken_tests(app, catchable))}" : "not counted"
     ["#{NAMES[app]}, #{places[file]}", list.size, list.size - catchable.size, catchable.size,
      "#{catchable.count { _1['caught_by'] == 'selection' }} of #{catchable.size}", tests]
   end
-  header = ["Bugs planted", "How many", "Caught by no test", "Caught by the whole suite", "... of those, caught by `pitstop run`",
-            "Failing tests left out"]
+  header = ["Where the bugs were planted", "Planted", "No test notices (the whole suite passes)", "The whole suite fails",
+            "... and `pitstop run` fails too", "Failing tests that Pitstop didn't pick"]
   table(header, rows) unless rows.empty?
 end
 
@@ -202,7 +210,7 @@ def read_files_table
     next if list.empty?
 
     broke = list.reject { _1["caught_by"].start_with?("nothing") }
-    failing = broke.sum { _1["failing"] }
+    failing = broken_tests(app, broke)
     picked = ->(key) { list.map { _1[key] == "all" ? Float::INFINITY : _1[key] }.then { |n| median(n) }.then { _1.infinite? ? "everything" : count(_1.round) } }
     [NAMES[app], tried.size - list.size, list.size, list.size - broke.size, broke.size, count(failing),
      "#{count(broke.sum { _1['left_out_count'] })} of #{count(failing)}", "#{count(broke.sum { _1['left_out_after_readers_count'] })} of #{count(failing)}",
@@ -228,6 +236,24 @@ def after_readers_table
             "Tests run at those commits by default", "... with `tests_after_readers`"]
   table(header, rows) unless rows.empty?
 end
+
+# The planted-bug scripts check their own reading: for each bug they note how many failures the
+# suite's summary counted ("reported") and how many failing tests they could name ("read"). A row
+# where the two differ has a failing test that was never looked for among the picked ones (or one
+# counted that didn't fail), so it is named here and the numbers above it shouldn't be trusted.
+def check_reading
+  NAMES.keys.product(%w[mutants mutants-outside mutants-added mutants-read]).each do |app, file|
+    list = lines("#{app}-#{file}.jsonl")&.reject { _1["checked"] == false } or next
+    broke = list.reject { _1["caught_by"].start_with?("nothing") }
+    counted = broke.select { _1["reported"] }
+    counted.reject { _1["read"] == _1["reported"] }.each do |row|
+      warn "#{app}-#{file}.jsonl: #{row['path']}:#{row['line']}: the suite reported #{row['reported']} failures, #{row['read']} were read"
+    end
+    puts "#{app}-#{file}: #{counted.size} of #{broke.size} bugs that broke a test have the suite's own count of failures" \
+         "#{", #{counted.sum { _1['reported'] }} in all, #{counted.sum { _1['read'] }} read" unless counted.empty?}"
+  end
+end
+check_reading
 
 blocks = { "recording" => recording_table, "planted-bugs" => mutants_table, "ci" => ci_table, "stale" => stale_table,
            "read-files" => read_files_table, "after-readers" => after_readers_table }

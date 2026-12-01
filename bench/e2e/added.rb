@@ -55,15 +55,9 @@ begin
     map = Bench.map
     baseline = map["tests"].count { _1[3] == "fail" }
     known = map["tests"].map(&:first).to_set
-    places = map["tests"].to_h { [[_1[1], _1[2]], _1[0]] }
     failed = ->(output, code) { code != 0 && (baseline.zero? || output.scan(/(\d+) (?:failures|errors)/).flatten.sum(&:to_i) > baseline || Bench.framework_ran(output).zero?) }
-    # The tests a run's output says failed, by the names the map knows them under (as in mutants.rb).
-    failing = lambda do |output|
-      found = output.scan(%r{^(?:bin/rails test|rspec) (?:\./)?([^\s:\[]+):(\d+)}).filter_map { |file, line| places[[file, line.to_i]] }
-      found += output.scan(%r{^rspec (\./\S+\[[\d:]+\])}).flatten
-      found += output.scan(/[A-Z][\w:]*#test_\S+/).map { _1.delete_suffix(":") }
-      found.uniq.select { known.include?(_1) }
-    end
+    # The tests a run's output says failed that the map knows (how they are read: Bench.failures).
+    failing = ->(output) { Bench.failures(output, map["tests"]).select { known.include?(_1) } }
 
     listed, = Bench.sh(*Bench::PITSTOP, "list", "--json")
     json = Bench.selection(listed)
@@ -114,6 +108,8 @@ begin
           left_out &= failing.(again)
         end
         row[:failing] = broken ? failing.(full).size : 0
+        row[:read] = Bench.failures(full, map["tests"]).size
+        row[:reported] = Bench.failures_reported(full)
         row[:left_out_count] = broken ? left_out.size : 0
         row[:left_out] = broken ? left_out.first(20) : []
         row[:caught_by] = if !broken then failed.(full, full_code) ? "nothing (a flaky failure)" : "nothing"

@@ -2,69 +2,150 @@
 
 Runs only the tests your change can affect, for Ruby and Rails. Work in progress.
 
-Your suite has 2,000 tests and you changed one method. Pitstop knows which tests ran that method
+Your suite has 2,184 tests and you changed one method. Pitstop knows which tests ran that method
 the last time the whole suite ran, so it runs those 37 and skips the rest:
 
 ```
 $ pitstop run
 Pitstop: map from a1b2c3d, 2184 tests
-  app/models/cart.rb        Cart#total changed               → 37 tests
-  test/models/cart_test.rb  test file changed (whole file)   → 12 tests
-Running 41 of 2184 tests (1.9%), plus 1 whole test file: test/models/cart_test.rb
+  app/models/cart.rb  Cart#total changed  → 37 tests
+Running 37 of 2184 tests (1.7%)
 ...
-Pitstop: ran 41 of 41 selected tests, plus 12 from whole test files
+Pitstop: ran 37 of 37 selected tests
 ```
 
 It works with Minitest (5 and 6, including Rails' parallel workers) and RSpec, and needs Ruby 3.2+.
 
+## How it works
+
+Three steps. The first is done once for each commit on your main branch, usually by CI:
+
+1. **Record.** `pitstop record` runs your whole suite with Ruby's coverage switched on, and
+   after each test notes which lines of your code that test ran. The result is the **map**,
+   one small file. Written out, a piece of it says:
+
+   ```
+   app/models/cart.rb
+     lines 12-16   ran in CartTest#test_total, CheckoutTest#test_pays and 35 more tests
+     lines 18-20   ran in CartTest#test_empty and 4 more tests
+   ```
+
+2. **Compare.** `pitstop run` asks git what changed since the commit the map was recorded at,
+   and reads the old and the new version of each changed file to see which methods the change
+   is inside. Say you edited line 14 of `cart.rb`: that is inside `Cart#total`, lines 12 to 16.
+   (A change to comments or blank lines counts as no change.)
+
+3. **Pick.** The 37 tests that ran lines 12 to 16 are the ones that ran `Cart#total`, so they
+   are the ones your edit can affect. Those run. The other 2,147 never reached the method, and
+   are skipped.
+
+Two things follow from this, and they explain most of the numbers below:
+
+- **When the map can't answer, everything runs.** Some changes can break tests that never ran
+  the changed line: a constant, a library update, a settings file. Pitstop doesn't guess for
+  those. It runs the whole suite and names the file and the reason. This is why a project's real
+  commits save less than single small changes do.
+- **The map is a picture of one commit.** Everything between that commit and your code counts
+  as changed: your own edits, and whatever other people merged in between. A map a few commits
+  old therefore picks more and more, and once a library update sits in between it picks
+  everything. So the map is recorded again at every merge to the main branch
+  ([In CI](#in-ci) shows how).
+
 ## How much faster
 
-It depends on what you change. Measured on [Fizzy](https://github.com/basecamp/fizzy), a Rails
-app with 2,708 tests whose whole suite took 25 seconds on the day of this table:
+Measured on two open-source projects. Every time below is the whole command from start to
+exit, starting the app included, next to the project's normal test command on the same machine.
+
+### After one small change
+
+[Fizzy](https://github.com/basecamp/fizzy) is a Rails app with 2,708 tests. Its whole suite
+takes 19 seconds.
 
 | You changed | Tests run | Whole suite | `pitstop run` |
 |---|---|---|---|
-| The inside of one controller action | 9 | 24.7 s | 3.1 s |
-| One template | 14 | 24.7 s | 4.0 s |
-| A stylesheet | 18 | 24.7 s | 3.8 s |
-| The inside of one model method | 142 | 24.7 s | 8.6 s |
-| The inside of a method nearly every request runs | 1,031 | 24.7 s | 18.7 s |
-| A constant, or a settings file | all 2,708 | 24.7 s | 24.7 s |
+| The inside of one controller action | 9 | 19.1 s | 2.7 s |
+| One template | 14 | 19.1 s | 3.4 s |
+| A stylesheet | 18 | 19.1 s | 3.5 s |
+| The inside of one model method | 142 | 19.1 s | 6.8 s |
+| The inside of a method nearly every request runs | 1,031 | 19.1 s | 14.7 s |
+| A constant, or a settings file | all 2,708 | 19.1 s | 19 s |
 
-Real commits are not all changes inside one method, so the saving over a project's history is
-much smaller. Replaying Fizzy's last 29 commits one by one, `pitstop run` took 6.6 minutes in
-all where the whole suite each time took 10.4 (37% less): 7 commits changed nothing a test can
-be affected by, 6 ran between 9 and 132 tests, and 16 ran everything. Ten of those 16 were
-library updates, and four changed code that runs when a file loads (see
-[below](#code-that-runs-when-a-file-loads)). Over RuboCop's last 8 commits it took 20.1 minutes
-where the whole suite took 26.0 (22% less): 5 of the 8 ran everything, for the same reason.
+- **The fewer tests reach the changed code, the faster the run.** A controller action is run by
+  9 tests, a method on nearly every request by 1,031.
+- **No run goes below about 2.3 s.** That is Rails starting, plus six tests that always run,
+  which is why 9 tests take 2.7 s.
+- **The last row is the "can't answer" case:** everything runs, and takes as long as before.
 
-To check that nothing gets missed, 92 small bugs were planted one at a time, 52 inside methods
-and 40 outside them. For each one, the whole suite ran and `pitstop run` ran:
+[RuboCop](https://github.com/rubocop/rubocop) has 36,505 tests, which take 185 seconds. A
+change inside one cop (one of its checks) runs 80 tests and takes 38 seconds. The tests that
+ran the changed method take a few seconds of that. The rest goes to 34 slow tests that any
+change to a cop's file runs, because they read RuboCop's own source files or always run.
 
-| | Bugs |
-|---|---|
-| Planted | 92 |
-| No test notices the bug: the whole suite passes with it too | 22 |
-| The whole suite fails | 70 |
-| ... and `pitstop run` fails as well | 70 of 70 |
+### Over a project's real commits
 
-The 22 are gaps in the projects' own tests, and say nothing about Pitstop. For the 40 bugs
-outside methods the check went one step further: every test the whole suite failed, 6,761 in
-all, had to be among the tests Pitstop picked. Every one was.
+Single changes show the best case. To see what a project would get day to day, its most recent
+commits were replayed one by one. At each commit the map was the one recorded at the commit
+before, which is what CI on the main branch would have left.
 
-Files that tests read were changed the same way, 52 of them one at a time (emptied, deleted or
-added). Seven of those changes made tests fail, 35 tests in all, and all 35 were among the ones
-Pitstop picked.
+| | Fizzy, 29 commits | RuboCop, 8 commits |
+|---|---|---|
+| The whole suite at every commit | 10.4 min | 25.9 min |
+| `pitstop run` at every commit | 6.6 min (37% less) | 19.3 min (26% less) |
+| Commits that ran only the few tests that always run | 7 | 0 |
+| Commits that ran some of the tests | 6 (9 to 132 tests each) | 3 (652 to 1,732 tests each) |
+| Commits that ran everything | 16 | 5 |
 
-What it costs, and where it doesn't help:
+The saving is smaller than in the first table because most real commits are not a change inside
+one method:
 
-- **Recording the map takes 1.3 to 1.8 times a normal run**, and it has to be redone at every
-  merge: on Fizzy, a map three commits old ran everything at 25 of 27 commits.
+- **Fizzy's 16 that ran everything:** ten were library updates, two changed settings files, and
+  four changed code that runs when a file loads (see
+  [below](#code-that-runs-when-a-file-loads)).
+- **RuboCop's 5:** each added a method under a name that was already a method somewhere, so it
+  may be replacing one the tests relied on.
+- **Fizzy's 7 with almost nothing to run** changed only CI and deploy settings, and finished in
+  2.5 s.
+
+### Does it skip a test that would have failed?
+
+A faster run is worth nothing if it passes where the whole suite would fail. The check: plant
+one small bug (`==` turned into `!=`, a `validates` line taken out), then run both the whole
+suite and `pitstop run`. If the whole suite fails and `pitstop run` passes, Pitstop skipped a
+test it needed.
+
+| Where the bugs were planted | Planted | The whole suite fails | ... and `pitstop run` fails too |
+|---|---|---|---|
+| Fizzy, inside methods | 40 | 36 | 36 of 36 |
+| RuboCop, inside methods | 20 | 17 | 17 of 17 |
+| Fizzy, outside methods | 40 | 23 | 23 of 23 |
+| RuboCop, inside methods that real commits added | 6 | 5 | 5 of 5 |
+
+- **A bug the whole suite doesn't fail on is a gap in the project's own tests.** No test
+  notices it either way, so it says nothing about Pitstop.
+- **A failing run is not the whole check.** `pitstop run` could fail thanks to one test while
+  another failing test was left out. So every failing test the map knows was looked for
+  among the tests Pitstop picked: 27,670 in all, none left out. Another 41 failed that the
+  map has no entry for, such as tests a commit had just added. Those run when their test
+  file is new or changed, or when everything runs; they weren't looked for by name.
+- **Files that tests read were changed the same way** (emptied, deleted, added). For 52 of
+  those changes Pitstop ran some of the tests. 7 of the 52 made tests fail, 14 tests in all,
+  and every one was picked.
+
+### What it costs, and where it doesn't help
+
+- **Recording is slower than a plain run:** 22.7 s where Fizzy's suite takes 19.1 (1.2 times),
+  275 s where RuboCop's takes 185 (1.5 times).
+- **It has to be recorded at every merge**, for the reason under [How it works](#how-it-works).
+  Asked what it would pick from a map three commits old, Pitstop ran everything at 25 of
+  Fizzy's 27 commits.
+- **In CI, the main branch pays and pull requests save.** The main branch runs `pitstop record`
+  where it used to run the tests, which on Fizzy takes about 4 s longer. Each test run on a
+  pull request is about 8 s shorter. So a Fizzy pull request is ahead from its first test run.
+  On RuboCop the recording takes about 95 s longer and a run saves about 50 s, so a pull
+  request is ahead from its third run. These are sums of test time from the replay above, not
+  a measured CI pipeline, and tests are only part of a CI job.
 - **A suite whose time goes to a few broad, slow tests gains little.** A small gem whose tests
-  start whole Rails apps gained nothing.
-- **In CI the recording on the main branch has to be earned back.** On both projects a pull
-  request came out ahead from its third test run.
+  start whole Rails apps gained nothing: nearly any change runs those tests.
 
 How this was measured, every number, and what the numbers don't show:
 [bench/RESULTS.md](bench/RESULTS.md).
@@ -95,9 +176,9 @@ pitstop run             # run only those
 pitstop status          # how far your code has moved from the map, and what a run would do now
 ```
 
-Record on your main branch (in CI, or once in a while locally), then `pitstop run` as you work.
+Record on your main branch (in CI, or yourself after pulling), then `pitstop run` as you work.
 Changes are compared with the commit the map was recorded at, so committed and uncommitted
-changes count the same.
+changes count the same, and so does everything merged since.
 
 The test command is `bin/rails test`, `bundle exec rspec` (a project with `spec/` and no `test/`) or
 `bundle exec rake test`. Pick another with `pitstop record -- <command>`, or in `.pitstop.yml`.
@@ -118,7 +199,8 @@ again at your current commit is what brings the short runs back.
 
 - **On your main branch:** run `pitstop record` instead of the plain test command. It runs every
   test (so main is always fully tested) and leaves `.pitstop/map.json.gz`. Keep that file for
-  other jobs, as a cache or an artifact.
+  other jobs, as a cache or an artifact. Done at every merge, this is what keeps the map fresh:
+  a pull request always finds a map of a recent main-branch commit, with no extra step.
 - **On a pull request:** fetch main's map into `.pitstop/`, then `pitstop run --all-without-map`.
   With a map it runs the tests the change can affect. With none it can use (the first run, a
   cache that expired, a map from another version of Pitstop) it runs every test and says why.
@@ -229,8 +311,14 @@ What the workflow relies on:
 | A doc, script or browser file that a test read, or whose folder a test listed (see below) | the tests that read it or listed it |
 | Only comments or blank lines | nothing |
 
+Very small tests share their lines with the rest of their test file. Reading what a test ran
+takes a moment, and where that costs more than half of the tests' own time (thousands of tests
+of a millisecond or two each), the tests of a test file are read together after its first
+three. A change that one of them ran then picks all of them.
+
 Tests that failed or were skipped when the map was made always run: their lines weren't all
-recorded. If the map's commit isn't in your repo, everything runs.
+recorded, and a test that skips itself while being recorded (because coverage is on, say) may
+not skip in an ordinary run. If the map's commit isn't in your repo, everything runs.
 
 Installed gems are not followed, wherever they are. That includes gems Bundler installed inside
 the project (`vendor/bundle` at its top, and Bundler's settings in `.bundle/`) when git doesn't
@@ -266,8 +354,10 @@ Two exceptions, where Pitstop can be sure:
 - **A method added under a name nothing used before**, which is what most added methods are: a
   helper written for the change at hand. The recording keeps the name of every method any class
   had (the project's, its gems', Ruby's). When the new name is not among them, appears nowhere
-  in the project's files, and belongs to a class whose methods no code lists, nothing could have
-  been calling it. Pitstop picks the tests that ran the file, and the changed code that calls
+  in the project's files, and belongs to a class whose methods no code lists and which doesn't
+  ask Ruby to tell it of new methods (`method_added`, as a command-line library does to make
+  every method a command), nothing could have been calling it or counting it. Pitstop picks
+  the tests that ran the file, and the changed code that calls
   the new method is picked for its own change. The one thing this takes on trust: no code was
   already reaching for that name by building it (`public_send("on_#{kind}")`).
 
@@ -327,15 +417,37 @@ reader in the same process runs too, since any of them may be using what it read
 | `tests_after_readers: true` | runs `test_b`, `test_c` and every other test that ran after `test_b` | most of those tests have nothing to do with the file; for a file read early in a run, it is most of the suite |
 
 Measured: every RuboCop commit adds a changelog entry, which one of its specs reads. Over its
-last 8 commits `pitstop run` saved 22% of the test time by default and 9% with the setting,
-which ran about 24,000 of its 36,500 tests at two commits where the default ran about 1,300. When
-files that tests read were changed on purpose in RuboCop and Fizzy (52 changes, 35 failing
+last 8 commits `pitstop run` saved 26% of the test time by default and 15% with the setting,
+which ran about 24,500 and 26,900 of its 36,500 tests at two commits where the default ran 650
+and 1,700. When
+files that tests read were changed on purpose in RuboCop and Fizzy (52 changes, 14 failing
 tests), the default left none of the failing tests out. No test like `test_c` turned up in
 either project, which says the case is uncommon there, not that it can't happen
 ([the numbers](bench/RESULTS.md#files-that-tests-read)).
 
-The setting never applies to a file whose lines the map follows (Ruby, templates): what stays
-in memory from such a file is code, and a test that runs that code is linked to it anyway.
+The setting never applies to a file whose lines the map follows (Ruby, templates): the tests
+that ran those lines are linked to them already.
+
+**The same thing can happen with code, and no setting covers it.** A method that works
+something out once and keeps it runs the working-out in whichever test asks first:
+
+```ruby
+def self.rates = @rates ||= build_rates   # worked out once, then kept
+
+def test_a = assert_equal(1, Shop.rates["a"])   # asks first: runs build_rates, linked to it
+def test_b = assert_equal(2, Shop.rates["b"])   # gets the kept table: not linked to build_rates
+```
+
+Change `build_rates` and Pitstop picks `test_a`, not `test_b`. Like the case above, the next
+run of everything finds it. Tests that share a kept value this way depend on which of them runs
+first, and this is a known limit of picking tests by the lines they ran. Code that is run
+once *for* a group of tests by the test framework is different, and is followed: a
+`before(:all)` or `before(:suite)` hook, or what a Rails parallel worker runs as it starts,
+is linked to every test it was run for.
+
+One more of this kind: a test that expects a call to be refused before it starts
+(`assert_raises(ArgumentError) { Price.format }`, with an argument missing) never runs a line
+of the method, so a change to the method's parameters doesn't pick it.
 
 What Pitstop can't see with either setting, and you list under `global` in `.pitstop.yml`:
 
@@ -490,9 +602,12 @@ gem install --install-dir tmp/gems minitest:6.1.0 minitest:5.27.0 rspec activesu
 Anything that forks (Rails' parallel workers, a test that forks) is tested on Linux; on Windows
 those tests skip. `compose.yaml` has a Linux environment.
 
-Three environment variables exist for working on Pitstop itself, and none is needed to use it:
+Five environment variables exist for working on Pitstop itself, and none is needed to use it:
 `PITSTOP_KEEP_RUNS=1` keeps the working files of a recording in `.pitstop/runs/`,
-`PITSTOP_GRANULARITY=test` or `file` fixes how often coverage is read while recording, and
+`PITSTOP_GRANULARITY=test` or `file` fixes how often coverage is read while recording
+(`PITSTOP_READ_FLOOR_MS` is how slow a read must be before a file's tests are read together),
+`PITSTOP_COVER_LIBRARIES=1` makes a recording count lines in gems and test files too (it
+doesn't by default, which is most of why recording is cheap), and
 `PITSTOP_EAGER_LOAD=0` stops a recording from loading a Rails app's code up front.
 
 `bench/` holds the scripts that run Pitstop on real apps (one change at a time, their real

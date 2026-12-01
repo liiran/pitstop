@@ -130,6 +130,39 @@ module Bench
   # How many tests the framework says it ran, summed over every summary line in the output.
   def framework_ran(output) = output.scan(/^(\d+) (?:runs|tests|examples),/).flatten.sum(&:to_i)
 
+  # The tests a run's output says failed, by the names the map knows them under. `tests` is the
+  # map's list of tests. Three ways a failure is named:
+  #   rspec './spec/cart_spec.rb[1:2:3]'      RSpec, by id, when the line has several examples
+  #   CartTest#test_total                     Minitest and Rails, by name
+  #   rspec ./spec/cart_spec.rb:12            RSpec by line; Rails prints the same after the name
+  # A line can belong to several tests in the map (a test written in a loop, or a shared example
+  # filed under the line it has in its own file). Then the line alone doesn't say which test
+  # failed. RSpec names a failure one way only, so the tests on that line that are also named by
+  # id are other failures, and every other test on the line is taken as failing: more than may
+  # be true, never fewer. Rails names every failure both ways, so there the name decides.
+  # A failure by line that the map has no test for comes back as "file:line".
+  def failures(output, tests)
+    at = tests.group_by { [_1[1], _1[2]] }.transform_values { |here| here.map(&:first) }
+    named = output.scan(%r{^rspec '?(\./[^\s'\[]+\[[\d:]+\])'?}).flatten
+    named += output.scan(/[A-Z][\w:]*#test_\S+/).map { _1.delete_suffix(":") }
+    by_line = output.scan(%r{^(bin/rails test|rspec) (?:\./)?([^\s:\[]+):(\d+)}).flat_map do |command, file, line|
+      here = at[[file, line.to_i]]
+      if command == "rspec" then here ? (here.size == 1 ? here : here - named) : ["#{file}:#{line}"]
+      elsif here.nil? then []
+      else here.size == 1 || (here & named).empty? ? here : []
+      end
+    end
+    (named + by_line).uniq
+  end
+
+  # How many failures the framework's own summary counts (nil when the output has no summary,
+  # as when a run was stopped). The planted-bug checks compare this with what `failures` read.
+  def failures_reported(output)
+    counts = output.scan(/^\d+ examples?, (\d+) failures?/).flatten +
+             output.scan(/^\d+ (?:runs|tests), \d+ assertions, (\d+) failures, (\d+) errors/).flatten
+    counts.empty? ? nil : counts.sum(&:to_i)
+  end
+
   # How many tests `pitstop run` counted: selected tests that ran, plus those from whole files.
   def pitstop_ran(output)
     line = output[/^Pitstop: ran .*$/] or return nil

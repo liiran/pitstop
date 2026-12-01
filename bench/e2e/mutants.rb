@@ -140,17 +140,9 @@ chosen = chosen.first(Integer(count)) unless ENV["WHERE"] == "read"
 puts "#{sites.size} places to plant a bug in #{sites.map { _1[:path] }.uniq.size} files; trying #{chosen.size}"
 
 failed = ->(output, exit_code) { exit_code != 0 && (baseline.zero? || output.scan(/(\d+) (?:failures|errors)/).flatten.sum(&:to_i) > baseline || Bench.framework_ran(output).zero?) }
-# The tests a run's output says failed, by the names the map knows them under. Rails and RSpec
-# print a line to run each failure again ("bin/rails test test/cart_test.rb:12",
-# "rspec ./spec/cart_spec.rb:12"); Minitest and its reporters name the test ("CartTest#test_total").
+# The tests a run's output says failed that the map knows (how they are read: Bench.failures).
 known = map["tests"].map(&:first).to_set
-places = map["tests"].to_h { [[_1[1], _1[2]], _1[0]] }
-failing = lambda do |output|
-  found = output.scan(%r{^(?:bin/rails test|rspec) (?:\./)?([^\s:\[]+):(\d+)}).filter_map { |file, line| places[[file, line.to_i]] }
-  found += output.scan(%r{^rspec (\./\S+\[[\d:]+\])}).flatten
-  found += output.scan(/[A-Z][\w:]*#test_\S+/).map { _1.delete_suffix(":") }
-  found.uniq.select { known.include?(_1) }
-end
+failing = ->(output) { Bench.failures(output, map["tests"]).select { known.include?(_1) } }
 earlier = File.exist?(out_path) ? File.readlines(out_path).map { JSON.parse(_1) } : []
 done = earlier.map { _1.values_at("path", "line", "what") }
 checked = earlier.count { _1["checked"] != false }
@@ -196,6 +188,9 @@ chosen.each do |site|
       strict_left_out &= failing.(again)
     end
     row[:failing] = broken ? failing.(full).size : 0
+    # The script's own reading, checked: every failure the suite counts should have been read.
+    row[:read] = Bench.failures(full, map["tests"]).size
+    row[:reported] = Bench.failures_reported(full)
     row[:left_out_count] = broken ? left_out.size : 0
     row[:left_out] = broken ? left_out.first(20) : [] # the first few, by name
     if ENV["WHERE"] == "read"

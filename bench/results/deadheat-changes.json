@@ -1,17 +1,17 @@
 {
   "app": "deadheat",
   "commit": "c649a88",
-  "date": "2026-11-26",
+  "date": "2026-11-30",
   "machine": {
     "cpu": "AMD Ryzen 5 9600X 6-Core Processor",
     "cores": 12,
     "ruby": "ruby 3.4.12 (2026-10-23 revision 366f5fdc00) +PRISM [x86_64-linux]",
     "terminal": true,
-    "pitstop": "10391b2"
+    "pitstop": "c6cfeaf+changes"
   },
   "load_average": [
-    1.16,
-    0.77
+    1.71,
+    0.64
   ],
   "command": "bundle exec rake test:once",
   "plain_command": "bundle exec rake test:once",
@@ -20,14 +20,14 @@
   "tests": 95,
   "already_failing": 0,
   "plain_s": [
-    12.17,
-    12.12,
-    12.25
+    11.48,
+    11.63,
+    11.4
   ],
   "record_s": [
-    15.76,
-    15.93,
-    15.99
+    14.13,
+    14.1,
+    14.19
   ],
   "map_kb": 100,
   "changes": [
@@ -37,14 +37,14 @@
       "expected": "nothing",
       "ok": true,
       "pick_s": [
-        0.19,
-        0.19,
-        0.19
+        0.17,
+        0.17,
+        0.16
       ],
       "run_s": [
-        0.18,
-        0.2,
-        0.2
+        0.17,
+        0.17,
+        0.18
       ],
       "outcome": "nothing",
       "run_all": null,
@@ -58,13 +58,13 @@
       "ok": true,
       "pick_s": [
         0.19,
-        0.21,
-        0.21
+        0.2,
+        0.18
       ],
       "run_s": [
-        0.18,
-        0.2,
-        0.21
+        0.19,
+        0.17,
+        0.17
       ],
       "outcome": "nothing",
       "run_all": null,
@@ -77,19 +77,19 @@
       "expected": "pass",
       "ok": true,
       "pick_s": [
-        0.19,
-        0.2,
-        0.19
+        0.18,
+        0.17,
+        0.17
       ],
       "run_s": [
-        13.65,
-        13.68,
-        13.49
+        12.84,
+        12.77,
+        12.9
       ],
       "outcome": "pass",
       "run_all": null,
       "tests_run": 37,
-      "share_of_test_time": 92.8
+      "share_of_test_time": 92.7
     },
     {
       "label": "planted bug in a method",
@@ -97,19 +97,19 @@
       "expected": "fail",
       "ok": true,
       "pick_s": [
-        0.2,
-        0.2,
-        0.21
+        0.17,
+        0.18,
+        0.19
       ],
       "run_s": [
-        13.74,
-        13.74,
-        13.5
+        12.79,
+        12.65,
+        12.79
       ],
       "outcome": "fail",
       "run_all": null,
       "tests_run": 24,
-      "share_of_test_time": 91.7
+      "share_of_test_time": 91.5
     },
     {
       "label": "planted bug in the verdict",
@@ -117,19 +117,19 @@
       "expected": "fail",
       "ok": true,
       "pick_s": [
-        0.23,
-        0.23,
-        0.22
+        0.2,
+        0.19,
+        0.19
       ],
       "run_s": [
-        13.67,
-        13.76,
-        13.87
+        12.82,
+        12.71,
+        12.66
       ],
       "outcome": "fail",
       "run_all": null,
       "tests_run": 22,
-      "share_of_test_time": 92.5
+      "share_of_test_time": 92.4
     }
   ]
 }
