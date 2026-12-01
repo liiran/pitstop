@@ -592,7 +592,7 @@ pull request, runs everything for the pull request too, and over half of these p
 commits are of that kind. On Fizzy a map from two commits back ran everything at 23 of 28
 commits; on RuboCop at 6 of 7. Record at every merge, or the map is worth little. In CI that
 takes no extra step: the main branch's test job records the map as it runs the tests
-([the workflow](../README.md#in-ci)).
+([the workflow](../docs/ci.md)).
 
 **4. Picking is not the cost.** Reading the map and deciding what to run took 0.2 s on Fizzy and
 0.4 s on RuboCop's 36,505-test map.
@@ -773,7 +773,7 @@ images). What that leaves:
   the test that asked first ran `build_rates`, so only that one is linked to it. No setting
   covers this, and the planted bugs didn't look for it: they count a bug as caught when the
   run fails, and for the 40 outside methods Pitstop ran everything. With the two-test example
-  in [the README](../README.md#files-a-test-reads), `pitstop run` passes and the whole suite
+  in [the README](../README.md#what-it-can-still-miss), `pitstop run` passes and the whole suite
   fails.
 - **A test that expects a call to be refused for its number of arguments.** It never runs a
   line of the method, so a change to the method's parameters doesn't pick it.
@@ -784,7 +784,7 @@ images). What that leaves:
   tests like that whole.
 - **A new method reached by a name built at run time** (`public_send("on_#{kind}")`), when
   that name appears nowhere in the project. See
-  [the README](../README.md#code-that-runs-when-a-file-loads).
+  [What Pitstop picks](../docs/what-it-picks.md#code-that-runs-when-a-file-loads).
 
 For a file of the second kind, list it under `global` in `.pitstop.yml`, so a change to it
 runs everything. And whatever a pull request's run left out is run when the map is recorded

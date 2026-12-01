@@ -31,9 +31,9 @@ what changed.
 - Pitstop writing outside the project's `.pitstop/` folder. (A `.pitstop` that is a link to
   another place is refused.)
 - A map or settings file making Pitstop do anything other than pick tests.
-- A map holding something the README says it doesn't: a path from outside the project, what a
+- A map holding something [docs/safety.md](docs/safety.md) says it doesn't: a path from outside the project, what a
   file says, an environment variable.
-- Recording changing what a test does or sees, beyond what the README lists.
+- Recording changing what a test does or sees, beyond what [docs/safety.md](docs/safety.md) lists.
 - Pitstop sending anything over the network (it has no code that does).
 
 A wrong pick (a test that should have run and didn't) is a bug, not a security problem, unless

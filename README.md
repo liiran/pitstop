@@ -199,101 +199,16 @@ again at your current commit is what brings the short runs back.
 
 - **On your main branch:** run `pitstop record` instead of the plain test command. It runs every
   test (so main is always fully tested) and leaves `.pitstop/map.json.gz`. Keep that file for
-  other jobs, as a cache or an artifact. Done at every merge, this is what keeps the map fresh:
-  a pull request always finds a map of a recent main-branch commit, with no extra step.
+  other jobs, as a cache or an artifact. Done at every merge, this is what keeps the map fresh.
 - **On a pull request:** fetch main's map into `.pitstop/`, then `pitstop run --all-without-map`.
   With a map it runs the tests the change can affect. With none it can use (the first run, a
-  cache that expired, a map from another version of Pitstop) it runs every test and says why.
-  Without the flag, `pitstop run` stops with an error when there is no map.
+  cache that expired) it runs every test and says why.
 
 The pull request's checkout needs the commit the map was made at (a full clone, not a shallow
-one). If that commit is missing, Pitstop runs everything and says why.
+one).
 
-A workflow for GitHub Actions to start from:
-
-```yaml
-# .github/workflows/tests.yml
-name: Tests
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-
-permissions:
-  contents: read
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # the whole history, so the commit the map was made at is there
-
-      - uses: ruby/setup-ruby@v1
-        with:
-          bundler-cache: true
-
-      - name: Install Pitstop
-        run: |
-          git clone https://github.com/liiran/pitstop "$RUNNER_TEMP/pitstop"
-          cd "$RUNNER_TEMP/pitstop"
-          gem build pitstop.gemspec
-          gem install ./pitstop-*.gem
-
-      # On main: every test runs, and the map is kept for pull requests.
-      - name: Run every test and record the map
-        if: github.event_name == 'push'
-        run: pitstop record
-
-      - name: Keep the map
-        if: github.event_name == 'push' && !cancelled() && hashFiles('.pitstop/map.json.gz') != ''
-        uses: actions/cache/save@v6
-        with:
-          path: .pitstop/map.json.gz
-          key: pitstop-map-${{ hashFiles('Gemfile.lock') }}-${{ github.sha }}
-
-      # On a pull request: the tests the change can affect, or all of them without a map.
-      - name: Fetch main's map
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
-        with:
-          path: .pitstop/map.json.gz
-          key: pitstop-map-${{ hashFiles('Gemfile.lock') }}-${{ github.event.pull_request.base.sha }}
-          restore-keys: pitstop-map-${{ hashFiles('Gemfile.lock') }}-
-
-      - name: Run the tests this change can affect
-        if: github.event_name == 'pull_request'
-        run: pitstop run --all-without-map
-```
-
-What the workflow relies on:
-
-- **Only main saves a map, and pull requests only read one.** The map decides which tests get
-  skipped, so it should never come from the change being tested.
-- **The map is kept even when main's tests fail.** Tests that failed are marked in it and always
-  run, so it is still a correct map.
-- **Pitstop is cloned outside your project's folder** (`$RUNNER_TEMP`). A clone inside it would
-  be new files in your project, and new Ruby files run everything. To stay on a version you
-  have read, add `git checkout <commit>` after the `cd`.
-- **Gems installed inside the project are fine.** `bundler-cache: true` puts them in
-  `vendor/bundle` at the top of the project, which git doesn't track. Pitstop leaves untracked
-  files there (and in `.bundle/`) out, the same as gems installed anywhere else on the machine.
-- **The lockfile is part of the cache key,** so a map is only used with the gems it was recorded
-  with. This matters most for a project that doesn't commit `Gemfile.lock` (most gems): nothing
-  in git tells Pitstop that a library was updated there.
-- **Your tests' own setup still applies.** Add the steps they need (a database, system
-  packages), and name the command if it isn't the default: `pitstop record -- bin/rails test`.
-  `ruby/setup-ruby` takes the Ruby version from your `.ruby-version` file; without one, give
-  it a `ruby-version:` line.
-
-| Exit status | Meaning |
-|---|---|
-| 0 | the selected tests passed (or nothing needed running) |
-| 1 | tests failed, or the map couldn't be used; from `pitstop status`, there is no map to use |
-| 3 | some selected tests didn't run, so the change isn't covered |
-| 64 | wrong usage: no map yet (and no `--all-without-map`), an unknown option, a bad `.pitstop.yml` |
+A GitHub Actions workflow to copy, what it relies on, and the exit statuses:
+[docs/ci.md](docs/ci.md).
 
 ## What it picks
 
@@ -304,25 +219,15 @@ What the workflow relies on:
 | Code that runs when a file loads (see below) | everything (said why) |
 | A template Ruby's coverage saw (ERB) | every test that rendered it |
 | A new template | everything (said why) |
-| A test file (changed or new) | that whole file, if the test command runs it (see below) |
+| A test file (changed or new) | that whole file, if the test command runs it |
 | `Gemfile.lock`, `config/**`, `db/schema.rb`, migrations, test helpers and support files | everything (said why) |
 | Any other file (JSON, YAML, fixtures…) | everything (said why), also when a test was seen reading it |
 | Docs, CI settings, CSS, JavaScript, images | nothing, unless a recorded test read the file or looked for it |
 | A doc, script or browser file that a test read, or whose folder a test listed (see below) | the tests that read it or listed it |
 | Only comments or blank lines | nothing |
 
-Very small tests share their lines with the rest of their test file. Reading what a test ran
-takes a moment, and where that costs more than half of the tests' own time (thousands of tests
-of a millisecond or two each), the tests of a test file are read together after its first
-three. A change that one of them ran then picks all of them.
-
-Tests that failed or were skipped when the map was made always run: their lines weren't all
-recorded, and a test that skips itself while being recorded (because coverage is on, say) may
-not skip in an ordinary run. If the map's commit isn't in your repo, everything runs.
-
-Installed gems are not followed, wherever they are. That includes gems Bundler installed inside
-the project (`vendor/bundle` at its top, and Bundler's settings in `.bundle/`) when git doesn't
-track them. `Gemfile.lock` says which gems those are, and a change to it runs everything.
+Tests that failed or were skipped when the map was made always run, because their lines weren't
+all recorded.
 
 ### Code that runs when a file loads
 
@@ -342,24 +247,16 @@ So these changes run everything:
 
 - **anything outside a method:** a constant, `validates`, `has_many`, `include`, `private`
 - **a method added under a name that was already a method somewhere** (`def to_s`,
-  `def initialize`, `def to_param` in a model): it may be replacing the one tests relied on
-- **a method that is one line or empty** (`def max = 3`, a Rails action that only renders): its
-  line runs on loading, and a call to it leaves nothing the map could tell apart
+  `def initialize`): it may be replacing the one tests relied on
+- **a method that is one line or empty** (`def max = 3`): its line runs on loading
 - **a Ruby file added, deleted or renamed**
 
 Two exceptions, where Pitstop can be sure:
 
-- **A file nothing loaded while the map was recorded** can't be changing what those tests do.
-  It picks nothing.
-- **A method added under a name nothing used before**, which is what most added methods are: a
-  helper written for the change at hand. The recording keeps the name of every method any class
-  had (the project's, its gems', Ruby's). When the new name is not among them, appears nowhere
-  in the project's files, and belongs to a class whose methods no code lists and which doesn't
-  ask Ruby to tell it of new methods (`method_added`, as a command-line library does to make
-  every method a command), nothing could have been calling it or counting it. Pitstop picks
-  the tests that ran the file, and the changed code that calls
-  the new method is picked for its own change. The one thing this takes on trust: no code was
-  already reaching for that name by building it (`public_send("on_#{kind}")`).
+- **A file nothing loaded while the map was recorded** picks nothing.
+- **A method added under a name nothing used before,** which is what most added methods are: a
+  helper written for the change at hand. Pitstop picks the tests that ran the file
+  ([when a name counts as unused](docs/what-it-picks.md#code-that-runs-when-a-file-loads)).
 
 ### Files a test reads
 
@@ -376,113 +273,49 @@ end
 
 "Docs run nothing" would skip this spec when an entry is edited, and when one is added. So
 while it records, Pitstop also notes which of the project's files Ruby code opens, which
-folders it lists (and with what pattern), and which files it checks for:
+folders it lists, and which files it checks for:
 
-| What happened | Pitstop runs |
-|---|---|
-| A file that a test read was changed | the tests that read it |
-| A file was added, deleted or renamed, and a test had listed its folder (`Dir["changelog/*.md"]`) or checked for it (`File.exist?`) | the tests that did |
-| The reading or listing was done by a test file's own code as it loaded (the `Dir[...]` above) | that whole test file, so an example gets made for the new entry |
-| It was done while the app was starting | everything (said why) |
+- **A file that a test read was changed:** the tests that read it run.
+- **A file was added or deleted in a folder a test had listed:** the tests that listed it run.
+- **This only ever adds tests.** A data file that isn't docs (JSON, YAML) still runs everything.
 
-- **A spec that reads your source files as text** runs when one of them changes, even if only
-  a comment did.
-- **This only ever adds tests.** A file no test read is treated as the table at the top says.
-- **Other data files still run everything.** A JSON or YAML file that isn't docs runs everything
-  when it changes, whether or not a test was seen reading it: such a file may be used in ways
-  no read shows.
-- **Your own `ignore` line wins.** If `.pitstop.yml` ignores a file that tests read, they are
-  left out, and the output says so.
+### What it can still miss
 
-**What this leaves out, and the setting for it.** A test can use what an earlier test read,
-without opening the file itself:
+A test that depends on a change without running or reading it. The known cases:
 
-```ruby
-def notes = $notes ||= File.read("docs/notes.md")   # read once, then kept in memory
+- **A value read or worked out once, then kept in memory.**
 
-def test_b = assert_includes(notes, "Setup")        # opens the file: linked to it
-def test_c = assert_includes(notes, "Usage")        # gets the kept text: not linked
-```
+  ```ruby
+  def notes = $notes ||= File.read("docs/notes.md")   # read once, then kept
 
-Change `docs/notes.md` and Pitstop picks `test_b`. It doesn't pick `test_c`, which nothing in
-the recording ties to the file, though the change can break it. That failure shows up the next
-time everything runs (recording the map is such a run), so it is found late, not never.
+  def test_b = assert_includes(notes, "Setup")        # opens the file: linked to it
+  def test_c = assert_includes(notes, "Usage")        # gets the kept text: not linked
+  ```
 
-`tests_after_readers: true` in `.pitstop.yml` closes this. Then every test that ran after a
-reader in the same process runs too, since any of them may be using what it read:
+  Change `docs/notes.md` and Pitstop picks `test_b`, not `test_c`. The same goes for a method
+  that works a value out once (`@rates ||= build_rates`). The failure shows up the next time
+  everything runs, and recording the map is such a run, so it is found late, not never.
+  For files, `tests_after_readers: true` in `.pitstop.yml` closes this by also running every
+  test that ran after a reader. It costs speed: over RuboCop's last 8 commits the saving fell
+  from 26% to 15%. No setting covers the code case.
+- **A test that expects a call to be refused before it starts**
+  (`assert_raises(ArgumentError) { Price.format }`) never runs a line of the method, so a change
+  to the method's parameters doesn't pick it.
+- **A file opened by a program that isn't Ruby,** such as a test that runs `git ls-files`. List
+  such files under `global` in `.pitstop.yml`.
+- **Tests that drive a browser** (Rails system tests) depend on CSS and JavaScript, which
+  Pitstop doesn't follow. Run them whole, as their own command.
 
-| | `docs/notes.md` changes | The price |
-|---|---|---|
-| Default | runs `test_b` | `test_c` is left out |
-| `tests_after_readers: true` | runs `test_b`, `test_c` and every other test that ran after `test_b` | most of those tests have nothing to do with the file; for a file read early in a run, it is most of the suite |
-
-Measured: every RuboCop commit adds a changelog entry, which one of its specs reads. Over its
-last 8 commits `pitstop run` saved 26% of the test time by default and 15% with the setting,
-which ran about 24,500 and 26,900 of its 36,500 tests at two commits where the default ran 650
-and 1,700. When
-files that tests read were changed on purpose in RuboCop and Fizzy (52 changes, 14 failing
-tests), the default left none of the failing tests out. No test like `test_c` turned up in
-either project, which says the case is uncommon there, not that it can't happen
-([the numbers](bench/RESULTS.md#files-that-tests-read)).
-
-The setting never applies to a file whose lines the map follows (Ruby, templates): the tests
-that ran those lines are linked to them already.
-
-**The same thing can happen with code, and no setting covers it.** A method that works
-something out once and keeps it runs the working-out in whichever test asks first:
-
-```ruby
-def self.rates = @rates ||= build_rates   # worked out once, then kept
-
-def test_a = assert_equal(1, Shop.rates["a"])   # asks first: runs build_rates, linked to it
-def test_b = assert_equal(2, Shop.rates["b"])   # gets the kept table: not linked to build_rates
-```
-
-Change `build_rates` and Pitstop picks `test_a`, not `test_b`. Like the case above, the next
-run of everything finds it. Tests that share a kept value this way depend on which of them runs
-first, and this is a known limit of picking tests by the lines they ran. Code that is run
-once *for* a group of tests by the test framework is different, and is followed: a
-`before(:all)` or `before(:suite)` hook, or what a Rails parallel worker runs as it starts,
-is linked to every test it was run for.
-
-One more of this kind: a test that expects a call to be refused before it starts
-(`assert_raises(ArgumentError) { Price.format }`, with an argument missing) never runs a line
-of the method, so a change to the method's parameters doesn't pick it.
-
-What Pitstop can't see with either setting, and you list under `global` in `.pitstop.yml`:
-
-- **A file opened by a program that isn't Ruby,** such as a test that runs `git ls-files` or
-  `cat`, or by a gem's own C code. A Ruby program that a test starts is followed.
-- **A file read by a process that never runs a test,** such as the `rake` that starts the tests.
-- **A test file that reads something as it loads, for the use of other test files.** That
-  reading is taken to matter to the test file that did it.
-
-One more kind of test needs care:
-
-- **Tests that drive a browser** (Rails system tests). They depend on CSS and JavaScript, which
-  Pitstop doesn't follow. Run them whole, as their own command. `bin/rails test` leaves
-  `test/system` out, and so does Pitstop: a changed file in there is named in the output as left
-  out, and not run.
+Every rule and exception, with the examples: [docs/what-it-picks.md](docs/what-it-picks.md).
 
 ## Checks it makes
 
-`pitstop record` warns when the map would miss tests: when the framework ran more tests than
-Pitstop recorded, or when project files loaded before coverage started. A change to one of those
-files runs everything. (`bundle exec` loads a gem's gemspec, and the version file it requires,
-first; anything more means something else loaded code early, such as another `RUBYOPT -r` or a
-preloader.) It refuses to record tests running on several threads at once, because their lines
-can't be told apart.
-
-Some tests run other code as part of themselves, and Pitstop counts that code as part of the test:
-- a Ruby process the test starts (a CLI test, say)
-- a test the test builds and runs inside itself (a test of a test helper)
-- a whole test suite the test runs in a subprocess
-
-When recording, their lines belong to the outer test. When running, Pitstop doesn't filter them.
-
-`pitstop run` checks that every selected test actually ran. A run that quietly ran fewer tests
-than it selected would look like a perfect pass, so it fails instead (exit status 3), naming the
-tests that didn't run.
+- **`pitstop record` warns when the map would miss tests:** when the framework ran more tests
+  than Pitstop recorded, or when project files loaded before coverage started. It refuses to
+  record tests running on several threads at once, because their lines can't be told apart.
+- **`pitstop run` checks that every selected test actually ran.** A run that quietly ran fewer
+  tests than it selected would look like a perfect pass, so it fails instead (exit status 3),
+  naming the tests that didn't run.
 
 ## .pitstop.yml
 
@@ -497,7 +330,7 @@ global: ["app/lib/money.rb"]   # changes here run everything
 The lists are `ignore`, `global`, `browser`, `tests`, `test_support` and `ruby`. A change to
 `.pitstop.yml` itself always runs everything, whatever its `ignore` list says.
 `tests_after_readers: true` is the one other setting (see
-[Files a test reads](#files-a-test-reads)).
+[What it can still miss](#what-it-can-still-miss)).
 
 Your own patterns are checked before the built-in ones, so they can overrule them either way.
 `ignore: ["Gemfile.saas*"]` stops a lockfile your tests never use from running everything.
@@ -508,24 +341,10 @@ wins.
 `command` is a list of words (`bin/rails test` is two), started directly: nothing in it is read
 by a shell, so `&&`, `>` and `$VAR` mean nothing there. For those, point it at a script.
 
-## A project inside a bigger repository
-
-Run Pitstop from the project's own folder (the one with its `Gemfile` and tests), say `backend/`
-in a repository that also holds `frontend/`. Files elsewhere in the repository show up with `../`:
-
-```
-$ cd backend && pitstop list
-  ../frontend/src/app.js   browser-only file                                          → 0 tests
-  ../common/lib/money.rb   outside this project's folder, where the map can't follow it  → all tests
-```
-
-Docs and browser files elsewhere pick nothing. Anything else there runs everything, because the
-map only follows files inside the project's folder. If a folder beside yours can't affect your
-tests, say so:
-
-```yaml
-ignore: ["../mobile/**"]
-```
+In a repository that holds several projects, run Pitstop from the project's own folder (the one
+with its `Gemfile` and tests). A change elsewhere in the repository runs everything unless it
+is docs or browser files, or you ignore the folder: `ignore: ["../mobile/**"]`
+([more](docs/what-it-picks.md#a-project-inside-a-bigger-repository)).
 
 ## SimpleCov
 
@@ -545,45 +364,21 @@ end
 
 ## Safety
 
-What Pitstop does on your machine, so you can decide where to use it:
-
 - **It runs your test command, and nothing else.** No network access, no telemetry, nothing sent
   anywhere.
-- **It writes only inside `.pitstop/`** in your project: the map, and working files it removes
-  when a run ends. `.pitstop/` keeps itself out of git.
-- **The map holds** these, and nothing else:
-  - test names, file paths inside the project, line numbers, a commit id and the order the
-    tests ran in;
-  - the names of project files your tests read or looked for, and the patterns they listed
-    folders with. Names only: `.env` can appear in a map if a test read it, what it says
-    can't. In a Rails app these include the paths its tests requested, because Rails looks
-    for each one under `public/`;
-  - the names of methods (your code's, your gems' and Ruby's) and of your project's classes.
-
-  It holds no source code, no file contents, no environment variables and no paths from
-  outside the project.
-- **The map and `.pitstop.yml` are read as plain data** and checked before use. A map that isn't
-  one Pitstop wrote is refused.
+- **It writes only inside `.pitstop/`** in your project, which keeps itself out of git.
+- **The map holds names, not contents:** test names, file paths inside the project, line
+  numbers, method and class names, and the names of files your tests read. No source code, no
+  file contents, no environment variables.
 - **`pitstop list` and `pitstop status` run no project code.** They read the map and ask git
   what changed.
 - **The map decides which tests get skipped**, so use one made by a build you trust (your main
   branch's CI), not one that arrives with the change being tested.
+- **While recording, it watches what your tests read.** It puts small methods of its own in
+  front of Ruby's file methods (`File.read`, `Dir.glob` and the like). They hand every call on
+  unchanged.
 
-`pitstop record` and `pitstop run` load a small file into the test process through `RUBYOPT`, and
-every Ruby process your tests start inherits it. In a process run by an older Ruby, or by JRuby,
-it does nothing.
-
-While recording (not during `pitstop run`), that file also puts small methods of its own in
-front of Ruby's file methods (`File.read`, `File.exist?`, `Dir.glob` and the like) and its
-method listings (`instance_methods`, `methods`), to note what your tests read. They hand every
-call on unchanged and give back what Ruby gives back. What a test could still notice:
-
-- those methods report a different `arity`, and `File`, `IO`, `Dir`, `FileTest`, `Module` and
-  `Kernel` (so every object) gain private methods named `__pitstop_…`;
-- on Ruby before 3.4, an error raised by one of them (`File.read` of a missing file) has one
-  extra line at the top of its trace;
-- code that runs in another Ractor works as usual, but what it reads isn't noted.
-
+Everything the map holds and everything a test could notice: [docs/safety.md](docs/safety.md).
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Developing
