@@ -110,6 +110,9 @@ begin
         row[:failing] = broken ? failing.(full).size : 0
         row[:read] = Bench.failures(full, map["tests"]).size
         row[:reported] = Bench.failures_reported(full)
+        # The same count for `pitstop run`. A failing test the map has no entry for (one the commit
+        # added) can't be looked for by name: equal counts show it ran and failed all the same.
+        row[:run_reported] = Bench.failures_reported(out)
         row[:left_out_count] = broken ? left_out.size : 0
         row[:left_out] = broken ? left_out.first(20) : []
         row[:caught_by] = if !broken then failed.(full, full_code) ? "nothing (a flaky failure)" : "nothing"

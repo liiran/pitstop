@@ -125,8 +125,9 @@ test it needed.
 - **A failing run is not the whole check.** `pitstop run` could fail thanks to one test while
   another failing test was left out. So every failing test the map knows was looked for
   among the tests Pitstop picked: 27,670 in all, none left out. Another 41 failed that the
-  map has no entry for, such as tests a commit had just added. Those run when their test
-  file is new or changed, or when everything runs; they weren't looked for by name.
+  map has no entry for, such as tests a commit had just added. Those can't be looked for by
+  name. For 38 of them the count was compared: `pitstop run` failed as many tests as the
+  whole suite. For the other 3, Pitstop ran everything.
 - **Files that tests read were changed the same way** (emptied, deleted, added). For 52 of
   those changes Pitstop ran some of the tests. 7 of the 52 made tests fail, 14 tests in all,
   and every one was picked.

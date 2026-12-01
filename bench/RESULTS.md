@@ -637,15 +637,16 @@ nothing about Pitstop. The whole suite fails for the other 36, and `pitstop run`
 
 The last column counts failing tests the map knows: those are the ones Pitstop chooses among.
 Another 41 tests failed that the map has no entry for. Such a test runs when its test file is
-new or changed (the file then runs whole), or when everything runs. These 41 weren't looked
+new or changed (the file then runs whole), or when everything runs. These 41 can't be looked
 for by name:
 
 - **3 in Fizzy.** One bug makes the app think its database isn't SQLite. Three MySQL tests
   that are only there in that case then failed. Pitstop ran everything for that bug, so they
   ran.
 - **38 in RuboCop's last row.** That check uses the map of the commit before, which can't
-  know the tests the commit added or moved. A spec file the commit touched runs whole, but
-  the script doesn't check which file each of the 38 is in (see
+  know the tests the commit added or moved. So the count was compared: for each of the five
+  bugs, `pitstop run` failed the same number of tests as the whole suite (7, 7, 31, 11 and
+  31, the five that always fail included). This compares counts, not names (see
   [In methods that real commits added](#in-methods-that-real-commits-added)).
 
 - **Fizzy, inside methods.** Pitstop picked between 9 and 801 of the 2,708 tests, and for two
@@ -701,7 +702,8 @@ replay. Then `pitstop run` ran, and the whole suite. Two of RuboCop's commits ha
 methods, three each. Five of the six bugs make the whole suite fail, and `pitstop run` failed
 for all five (it had picked 626 and 1,708 of about 36,400 tests). Three of the five broke 24
 tests the map knows, and all 24 were among the picked. The five also failed 38 tests that map
-has no entry for (2, 2, 17, 3 and 14), which weren't looked for by name. The other two were caught only by tests
+has no entry for (2, 2, 17, 3 and 14). Those can't be looked for by name, so the script compares
+counts: `pitstop run` failed exactly as many tests as the whole suite for all five. The other two were caught only by tests
 their own commit added: those aren't in the map of the commit before, and run because their
 spec file changed. The sixth is caught by no test. Fizzy's one such commit added a method with no place in it for
 one of these small bugs. Six bugs are a small check: they show the rule working on real added

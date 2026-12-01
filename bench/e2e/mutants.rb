@@ -191,6 +191,7 @@ chosen.each do |site|
     # The script's own reading, checked: every failure the suite counts should have been read.
     row[:read] = Bench.failures(full, map["tests"]).size
     row[:reported] = Bench.failures_reported(full)
+    row[:run_reported] = Bench.failures_reported(out) # the same count for `pitstop run`
     row[:left_out_count] = broken ? left_out.size : 0
     row[:left_out] = broken ? left_out.first(20) : [] # the first few, by name
     if ENV["WHERE"] == "read"

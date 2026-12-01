@@ -251,6 +251,12 @@ def check_reading
     end
     puts "#{app}-#{file}: #{counted.size} of #{broke.size} bugs that broke a test have the suite's own count of failures" \
          "#{", #{counted.sum { _1['reported'] }} in all, #{counted.sum { _1['read'] }} read" unless counted.empty?}"
+    # Where Pitstop narrowed the run, it has to fail as many tests as the whole suite does.
+    both = counted.select { _1["run_reported"] && _1["picked"] != "all" }
+    both.reject { _1["run_reported"] == _1["reported"] }.each do |row|
+      warn "#{app}-#{file}.jsonl: #{row['path']}:#{row['line']}: the suite failed #{row['reported']} tests, `pitstop run` failed #{row['run_reported']}"
+    end
+    puts "#{app}-#{file}: #{both.size} of those also have the count for `pitstop run`, #{both.sum { _1['run_reported'] }} in all" unless both.empty?
   end
 end
 check_reading
